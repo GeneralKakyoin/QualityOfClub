@@ -15,7 +15,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "bc-stubs": "132.0.0",
+    "bc-stubs": "134.0.0",
     "lucide": "^1.29.0",
     "reflect-metadata": "^0.2.2",
     "zois-core": "^2.2.1"
