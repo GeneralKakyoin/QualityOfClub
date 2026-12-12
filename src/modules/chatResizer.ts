@@ -7,6 +7,37 @@ let isDragging = false;
 
 const ACTIVE_CLASS = "qoc-resizer-active";
 
+interface CharacterLayout {
+    rows: number;
+    perRow: number;
+    space: number;
+    zoom: number;
+}
+
+/** The layout used for the current frame, so the background can follow the rows */
+let lastLayout: { rows: number; perRow: number; top: number; rowHeight: number; viewWidth: number } | null = null;
+
+const MAX_CHARACTER_ROWS = 4;
+
+/**
+ * Picks the number of rows (1 to 4) that draws the characters largest.
+ * Width limits the zoom to BC's own slot ratio (slot width / 400, or / 380 for one row);
+ * height limits it to 1 / rows, since a character is 1000 tall before zoom.
+ */
+export function chooseCharacterLayout(count: number, viewWidth: number): CharacterLayout {
+    if (count <= 1) return { rows: 1, perRow: 1, space: viewWidth / 2, zoom: 1 };
+    let best: CharacterLayout | null = null;
+    for (let rows = 1; rows <= Math.min(MAX_CHARACTER_ROWS, count); rows++) {
+        const perRow = Math.ceil(count / rows);
+        // Skip row counts that leave a row empty
+        if (Math.ceil(count / perRow) !== rows) continue;
+        const space = viewWidth / perRow;
+        const zoom = Math.min(1, space / (rows === 1 ? 380 : 400), 1 / rows);
+        if (!best || zoom > best.zoom + 0.001) best = { rows, perRow, space, zoom };
+    }
+    return best!;
+}
+
 /**
  * R134 sizes the chat panel itself, through ChatRoomMapViewSplitPosition and
  * ChatRoomMapViewSetSplitPosition, and no longer reads ChatRoomDivRect.
@@ -326,8 +357,9 @@ export function initChatResizer(): void {
     }
 
     /**
-     * SINGLE-LINE CHARACTER LAYOUT:
-     * Keeps all characters on a single, continuous ground line side-by-side, across the wider graphic view.
+     * BEST-FIT CHARACTER LAYOUT:
+     * Lays characters out across the wider graphic view in 1 to 4 rows, choosing the row count that
+     * draws them largest. A busy room gets BC's familiar rows of five; a quiet one gets a single, larger row.
      * BC's own layout is fixed to the left 1000 px (ChatRoomCharacterViewWidth).
      */
     hookFunction("ChatRoomCharacterViewLoopCharacters", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
@@ -339,31 +371,9 @@ export function initChatResizer(): void {
 
         const viewWidth = getGraphicWidth();
         const viewHeight = typeof ChatRoomCharacterViewHeight !== "undefined" ? ChatRoomCharacterViewHeight : 1000;
+        const target = chooseCharacterLayout(charCount, viewWidth);
 
-        let targetZoom: number;
-        let Space: number;
-        let startX: number;
-
-        if (charCount === 1) {
-            targetZoom = 1.0;
-            Space = viewWidth / 2;
-            startX = (viewWidth - 500 * targetZoom) / 2;
-        } else {
-            // Space per character evenly distributed across viewWidth
-            Space = viewWidth / charCount;
-            // Target zoom: keeps characters proportional to available space without overlapping excessively
-            targetZoom = Math.min(1.0, Math.max(0.35, Space / 380));
-
-            const totalVisualWidth = (charCount - 1) * Space + 500 * targetZoom;
-            if (totalVisualWidth > viewWidth) {
-                Space = (viewWidth - 500 * targetZoom) / (charCount - 1);
-                startX = 0;
-            } else {
-                startX = (viewWidth - totalVisualWidth) / 2;
-            }
-        }
-
-        // Smooth zoom interpolation
+        // Smooth zoom interpolation, as BC does it
         let weight = typeof ChatRoomCharacterViewSlideWeight !== "undefined" ? ChatRoomCharacterViewSlideWeight : 9;
         const frametimeAdjustment = typeof TimerRunInterval !== "undefined" ? TimerRunInterval / (1000 / 30) : 1;
 
@@ -372,9 +382,9 @@ export function initChatResizer(): void {
             weight = 0;
         }
 
-        const zoomFrameStep = (current: number) => (current * weight + targetZoom) / (weight + 1);
+        const zoomFrameStep = (current: number) => (current * weight + target.zoom) / (weight + 1);
 
-        let zoom = typeof ChatRoomCharacterViewZoom !== "undefined" ? ChatRoomCharacterViewZoom : targetZoom;
+        let zoom = typeof ChatRoomCharacterViewZoom !== "undefined" ? ChatRoomCharacterViewZoom : target.zoom;
         for (let i = 0; i < frametimeAdjustment; i++) {
             const nextZoom = zoomFrameStep(zoom);
             if (weight === 0) {
@@ -391,26 +401,33 @@ export function initChatResizer(): void {
 
         ChatRoomCharacterViewZoom = zoom;
 
-        // Position feet naturally near the floor, vertically centering the avatar safely
-        const Y = Math.max(0, (viewHeight * (1 - zoom)) / 2);
+        // Rows are stacked and centred vertically; a character is 500 x 1000 before zoom
+        const rowHeight = viewHeight * zoom;
+        const top = Math.max(0, (viewHeight - target.rows * rowHeight) / 2);
+        const slotOffset = (target.space - 500 * zoom) / 2;
+        lastLayout = { rows: target.rows, perRow: target.perRow, top, rowHeight, viewWidth };
 
         for (let C = 0; C < charCount; C++) {
-            const CharX = startX + C * Space;
-            const CharY = Y;
+            const row = Math.floor(C / target.perRow);
+            const col = C % target.perRow;
+            // Centre a last row that has fewer characters than the others
+            const inRow = Math.min(target.perRow, charCount - row * target.perRow);
+            const rowStart = (viewWidth - inRow * target.space) / 2;
+            const CharX = rowStart + slotOffset + col * target.space;
+            const CharY = top + row * rowHeight;
 
-            if (callback(C, CharX, CharY, Space, zoom)) break;
+            if (callback(C, CharX, CharY, target.space, zoom)) break;
         }
     });
 
     /**
-     * SINGLE FULL-HEIGHT ROOM BACKGROUND:
-     * Draws the room background once across the entire expanded graphic width.
+     * ROOM BACKGROUND:
+     * One full-height background for a single row; for several rows, one strip per row as BC draws it.
      */
     hookFunction("ChatRoomCharacterViewDraw", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
         if (!modStorage.chatResizer.enabled) return next(args);
 
         const backgroundURL = DrawGetBackgroundURL(false);
-        const viewWidth = getGraphicWidth();
         const viewHeight = typeof ChatRoomCharacterViewHeight !== "undefined" ? ChatRoomCharacterViewHeight : 1000;
         const opts = {
             inverted: Player.GraphicsSettings?.InvertRoom && Player.IsInverted(),
@@ -420,14 +437,15 @@ export function initChatResizer(): void {
             sizeMode: ChatRoomData?.Custom?.SizeMode as any,
         };
 
-        // Draw the background once across the whole graphic area
-        if (backgroundURL) {
-            const bgRect = RectMakeRect(0, 0, viewWidth, viewHeight);
-            DrawRoomBackground(backgroundURL, bgRect, opts);
-        }
-
-        // Draw all characters along the single line
         ChatRoomCharacterViewLoopCharacters((charIdx, charX, charY, _space, roomZoom) => {
+            // The layout for this frame is known once the loop has started
+            if (backgroundURL && lastLayout && charIdx % lastLayout.perRow === 0) {
+                const bgRect = lastLayout.rows === 1
+                    ? RectMakeRect(0, 0, lastLayout.viewWidth, viewHeight)
+                    : RectMakeRect(0, lastLayout.top + (charIdx / lastLayout.perRow) * lastLayout.rowHeight, lastLayout.viewWidth, lastLayout.rowHeight);
+                DrawRoomBackground(backgroundURL, bgRect, opts);
+            }
+
             if (ChatRoomCharacterDrawlist && ChatRoomCharacterDrawlist[charIdx]) {
                 DrawCharacter(ChatRoomCharacterDrawlist[charIdx], charX, charY, roomZoom);
                 DrawStatus(ChatRoomCharacterDrawlist[charIdx], charX, charY, roomZoom);
