@@ -135,6 +135,7 @@ export function applyChatDimensions(): void {
 
     updateActiveClass();
     updateDividerPosition();
+    watchTopMenu();
 }
 
 function setDividerHidden(): void {
@@ -272,6 +273,33 @@ function createDividerElement(): void {
     document.body.appendChild(dividerElement);
 }
 
+let observedTopMenu: Element | null = null;
+let lastTopMenuHeight = -1;
+const topMenuObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver((entries) => {
+        const height = Math.round(entries[entries.length - 1].contentRect.height);
+        if (height === lastTopMenuHeight) return;
+        lastTopMenuHeight = height;
+        // BC sizes the chat log from its siblings' heights, so re-measure when the menu gains or loses a row
+        const chatInput = document.getElementById("InputChat");
+        if (chatInput && typeof ChatRoomInputResize === "function") {
+            try {
+                ChatRoomInputResize(chatInput as HTMLTextAreaElement);
+            } catch (_) {}
+        }
+    })
+    : null;
+
+/** Watches the chat room's top menu, which BC may recreate when a room loads */
+function watchTopMenu(): void {
+    const menu = document.getElementById("chat-room-top-menu");
+    if (!topMenuObserver || !menu || menu === observedTopMenu) return;
+    if (observedTopMenu) topMenuObserver.unobserve(observedTopMenu);
+    observedTopMenu = menu;
+    lastTopMenuHeight = -1;
+    topMenuObserver.observe(menu);
+}
+
 /**
  * Initializes the Chat Resizer module, hooks, and responsive CSS styling.
  */
@@ -280,14 +308,19 @@ export function initChatResizer(): void {
 
     const styleEl = document.createElement("style");
     styleEl.id = "qoc-resizer-styles";
+    // When the chat is narrow, let the top menu wrap onto a second row. BC makes the menu a fixed 2em,
+    // so its height is freed (each button keeps BC's 2em) and BC re-measures the chat log when it changes,
+    // instead of the extra row overflowing into a scrollbar.
     styleEl.innerHTML = `
         body.${ACTIVE_CLASS} #chat-room-top-menu {
-            flex-wrap: wrap !important;
-            overflow-x: hidden !important;
+            flex-wrap: wrap;
+            height: auto;
+            min-height: 2em;
+            row-gap: var(--gap-size);
         }
         body.${ACTIVE_CLASS} .chat-room-top-menu-btn {
-            min-width: 2.2em !important;
-            padding: 2px 4px !important;
+            height: 2em;
+            min-width: 2.2em;
         }
         body.${ACTIVE_CLASS} #chat-room-buttons {
             gap: 2px !important;
