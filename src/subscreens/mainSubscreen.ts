@@ -1,4 +1,4 @@
-import { BaseSubscreen, setSubscreen } from "zois-core/ui";
+import { BaseSubscreen, setSubscreen, setPosition, getRelativeWidth, getRelativeHeight } from "zois-core/ui";
 import { Bug, CodeXml, createElement, GitPullRequest, Lock, Search, ShieldCheck } from "lucide";
 import { version } from "../../package.json";
 import { MOD_NAME, MOD_REPOSITORY } from "src/constants";
@@ -97,64 +97,82 @@ export class MainSubscreen extends BaseSubscreen {
 
         const card = document.createElement("div");
         card.style.cssText = `
-            position: absolute;
-            left: calc(1050px * (var(--canvas-width, 2000px) / 2000));
-            top: calc(280px * (var(--canvas-height, 1000px) / 1000));
-            width: calc(650px * (var(--canvas-width, 2000px) / 2000));
             background: rgba(30, 36, 48, 0.9);
             border: 1px solid rgba(80, 100, 140, 0.4);
             border-radius: 8px;
-            padding: 20px 24px;
+            padding: calc(2px * var(--size-unit, 4px)) calc(2.4px * var(--size-unit, 4px));
             color: #e0e6ed;
+            font-size: calc(2.8px * var(--size-unit, 4px));
             box-sizing: border-box;
+            overflow: hidden;
             z-index: 5;
         `;
         card.innerHTML = `
-            <div style="font-size: 18px; font-weight: bold; color: #64b5f6; margin-bottom: 12px; border-bottom: 1px solid rgba(80,100,140,0.3); padding-bottom: 8px;">
+            <div style="font-size: 1.2em; font-weight: bold; color: #64b5f6; margin-bottom: 0.4em; border-bottom: 1px solid rgba(80,100,140,0.3); padding-bottom: 0.25em;">
                 Current System Overview
             </div>
-            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 0.6em;">
                 <span style="color: #90a4ae;">Authority Roles:</span>
                 <b style="color: #64b5f6;">${modStorage.authority.owners.length} Owners / ${modStorage.authority.mistresses.length} Mistresses</b>
             </div>
-            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 0.6em;">
                 <span style="color: #90a4ae;">Addon Sharing:</span>
                 <b style="color: ${modStorage.inspector.enabled ? '#81c784' : '#ef5350'};">${modStorage.inspector.enabled ? 'Active (' + viewMinRoleName + ')' : 'Disabled'}</b>
             </div>
-            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 0.6em;">
                 <span style="color: #90a4ae;">Detected Addons:</span>
                 <b>${loadedMods.length} loaded</b>
             </div>
-            <div style="display: flex; justify-content: space-between; margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(80,100,140,0.3);">
+            <div style="display: flex; justify-content: space-between; margin-top: 0.5em; padding-top: 0.4em; border-top: 1px solid rgba(80,100,140,0.3);">
                 <span style="color: #90a4ae;">Rule Compliance:</span>
                 <b style="color: ${compliance.isCompliant ? '#81c784' : '#ef5350'};">${compliance.isCompliant ? '✓ COMPLIANT' : '⚠️ ' + compliance.missing.length + ' MISSING / ' + compliance.forbidden.length + ' FORBIDDEN'}</b>
             </div>
         `;
         document.body.appendChild(card);
         this.domElements.push(card);
+        this.overviewCard = card;
+        this.positionOverviewCard();
 
-        // Source Code & Issues Link Buttons (BCC style)
-        this.createButton({
+        // Source Code & Issues Link Buttons (BCC style), below the overview card
+        const sourceBtn = this.createButton({
             text: "Source Code (GitHub)",
             icon: createElement(CodeXml),
             href: MOD_REPOSITORY,
             x: 1050,
-            y: 535,
-            width: 480,
-            height: 60,
-            padding: 2
+            y: 640,
+            width: 620,
+            height: 75,
+            padding: 1,
+            fontSize: 3
         });
+        sourceBtn.style.fontWeight = "bold";
 
-        this.createButton({
+        const issuesBtn = this.createButton({
             text: "Report Issues / Feedback",
             icon: createElement(Bug),
             href: MOD_REPOSITORY ? `${MOD_REPOSITORY}/issues` : undefined,
             x: 1050,
-            y: 615,
-            width: 480,
-            height: 60,
-            padding: 2
+            y: 735,
+            width: 620,
+            height: 75,
+            padding: 1,
+            fontSize: 3
         });
+        issuesBtn.style.fontWeight = "bold";
+    }
+
+    private overviewCard: HTMLDivElement | null = null;
+
+    /** Places the overview card in canvas units, the way zois-core places its own elements */
+    private positionOverviewCard(): void {
+        if (!this.overviewCard) return;
+        setPosition(this.overviewCard, 1050, 280);
+        this.overviewCard.style.width = getRelativeWidth(620) + "px";
+        this.overviewCard.style.height = getRelativeHeight(320) + "px";
+    }
+
+    protected override onResize(): void {
+        this.positionOverviewCard();
     }
 
     private renderLockoutScreen(): void {
@@ -229,6 +247,7 @@ export class MainSubscreen extends BaseSubscreen {
     }
 
     private cleanup(): void {
+        this.overviewCard = null;
         for (const el of this.domElements) {
             try {
                 el.remove();
