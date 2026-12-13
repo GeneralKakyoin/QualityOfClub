@@ -46,15 +46,8 @@ export function initializeQoC(): void {
             return ret;
         });
 
-        hookFunction("Relog", HookPriority.ADD_BEHAVIOR, (args, next) => {
-            const ret = next(args);
-            try {
-                loadStorage();
-            } catch (e) {
-                console.error(`[${MOD_NAME}] Error resetting data on Relog:`, e);
-            }
-            return ret;
-        });
+        // Relogging goes through LoginResponse too (R134: LoginResponse -> ServerHandleRelog), so the hook above
+        // also reloads settings after a relog. There is no "Relog" game function to hook.
 
         console.log(`%c[${MOD_NAME}] v${version} loaded successfully!`, "color: #3a7bd5; font-weight: bold; font-size: 13px;");
 
