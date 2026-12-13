@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       bc-stubs:
-        specifier: 132.0.0
-        version: 132.0.0
+        specifier: 134.0.0
+        version: 134.0.0
       lucide:
         specifier: ^1.29.0
         version: 1.58.0
@@ -256,8 +256,8 @@ packages:
   '@types/validator@13.15.10':
     resolution: {integrity: sha512-T8L6i7wCuyoK8A/ZeLYt1+q0ty3Zb9+qbSSvrIVitzT3YjZqkTZ40IbRsPanlB4h1QB3JVL1SYCdR6ngtFYcuA==}
 
-  bc-stubs@132.0.0:
-    resolution: {integrity: sha512-mYQx/aBFyZ+Ma4wQ1Sr8hJuxR16czg5Bo2F/w0Ynx6iEMmOMHSwyAXKe5hTCUNirruJTzTQWlMi0vYTFHpQ2GQ==}
+  bc-stubs@134.0.0:
+    resolution: {integrity: sha512-v9xLj3ZvNff1F2MujK5x28XMJtkLK9sB2tDicNz+dFK0Gt13a0TDGYWw6r6l+bY7NYcqDv9rCabu3kd/EIKmcA==}
 
   before-after-hook@4.0.0:
     resolution: {integrity: sha512-q6tR3RPqIB1pMiTRMFcZwuG5T8vwp+vUvEG0vuI6B+Rikh5BfPp2fQ82c925FOs+b0lcFQ8CFrL+KbilfZFhOQ==}
@@ -519,7 +519,7 @@ snapshots:
 
   '@types/validator@13.15.10': {}
 
-  bc-stubs@132.0.0:
+  bc-stubs@134.0.0:
     dependencies:
       '@total-typescript/ts-reset': 0.6.1
       socket.io-client: 4.6.1

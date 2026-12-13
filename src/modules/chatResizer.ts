@@ -5,6 +5,67 @@ import { hookFunction, HookPriority } from "zois-core/mod-sdk";
 let dividerElement: HTMLDivElement | null = null;
 let isDragging = false;
 
+const ACTIVE_CLASS = "qoc-resizer-active";
+
+interface CharacterLayout {
+    rows: number;
+    perRow: number;
+    space: number;
+    zoom: number;
+}
+
+/** The layout used for the current frame, so the background can follow the rows */
+let lastLayout: { rows: number; perRow: number; top: number; rowHeight: number; viewWidth: number } | null = null;
+
+const MAX_CHARACTER_ROWS = 4;
+
+/**
+ * Picks the number of rows (1 to 4) that draws the characters largest.
+ * Width limits the zoom to BC's own slot ratio (slot width / 400, or / 380 for one row);
+ * height limits it to 1 / rows, since a character is 1000 tall before zoom.
+ */
+export function chooseCharacterLayout(count: number, viewWidth: number): CharacterLayout {
+    if (count <= 1) return { rows: 1, perRow: 1, space: viewWidth / 2, zoom: 1 };
+    let best: CharacterLayout | null = null;
+    for (let rows = 1; rows <= Math.min(MAX_CHARACTER_ROWS, count); rows++) {
+        const perRow = Math.ceil(count / rows);
+        // Skip row counts that leave a row empty
+        if (Math.ceil(count / perRow) !== rows) continue;
+        const space = viewWidth / perRow;
+        const zoom = Math.min(1, space / (rows === 1 ? 380 : 400), 1 / rows);
+        if (!best || zoom > best.zoom + 0.001) best = { rows, perRow, space, zoom };
+    }
+    return best!;
+}
+
+/**
+ * R134 sizes the chat panel itself, through ChatRoomMapViewSplitPosition and
+ * ChatRoomMapViewSetSplitPosition, and no longer reads ChatRoomDivRect.
+ * Older clients still position the chat from ChatRoomDivRect.
+ */
+function hasNativeSplit(): boolean {
+    return typeof ChatRoomMapViewSetSplitPosition === "function" && typeof ChatRoomMapViewSplitPosition === "number";
+}
+
+function isInChatRoom(): boolean {
+    return typeof CurrentScreen !== "undefined" && CurrentScreen === "ChatRoom";
+}
+
+/**
+ * The resizer only manages the character view. The map view has its own split and drag bar in R134.
+ */
+function isCharacterViewActive(): boolean {
+    if (!isInChatRoom()) return false;
+    if (typeof ChatRoomIsViewActive === "function") {
+        try {
+            return ChatRoomIsViewActive("Character");
+        } catch (_) {
+            return true;
+        }
+    }
+    return true;
+}
+
 /**
  * Returns the currently configured graphic view width in canvas units (1000 to 1600).
  */
@@ -16,29 +77,54 @@ export function getGraphicWidth(): number {
 
 /**
  * Sets the split percentage and applies the new dimensions immediately.
+ * Pass persist = false while dragging, so the account settings are not synced to the server on every mouse move.
  */
-export function setSplitPercent(percent: number): void {
+export function setSplitPercent(percent: number, persist: boolean = true): void {
     const clamped = Math.max(MIN_SPLIT_PERCENT, Math.min(MAX_SPLIT_PERCENT, Math.round(percent)));
     modStorage.chatResizer.splitPercent = clamped;
-    saveStorage();
+    if (persist) saveStorage();
     applyChatDimensions();
 }
 
 /**
- * Updates ChatRoomDivRect and triggers BC's native element positioning.
+ * Lets BC's own split clamp accept the widest graphic view we offer (R134 caps it at 1500).
+ */
+function ensureNativeSplitMax(width: number): void {
+    if (typeof ChatRoomMapViewSplitPositionMax === "number" && ChatRoomMapViewSplitPositionMax < width) {
+        ChatRoomMapViewSplitPositionMax = width;
+    }
+}
+
+function updateActiveClass(): void {
+    document.body?.classList.toggle(ACTIVE_CLASS, modStorage.chatResizer.enabled && isCharacterViewActive());
+}
+
+/**
+ * Applies the configured split to the chat room.
  */
 export function applyChatDimensions(): void {
     const graphicWidth = getGraphicWidth();
 
-    if (typeof ChatRoomDivRect !== "undefined" && Array.isArray(ChatRoomDivRect)) {
-        ChatRoomDivRect[0] = graphicWidth + 5;
-        ChatRoomDivRect[1] = 2;
-        ChatRoomDivRect[2] = CANVAS_WIDTH - graphicWidth - 12;
-        ChatRoomDivRect[3] = 998;
-    }
-
-    if (typeof CurrentScreen !== "undefined" && CurrentScreen === "ChatRoom") {
-        if (typeof ChatRoomResize === "function") {
+    if (hasNativeSplit()) {
+        if (isCharacterViewActive()) {
+            ensureNativeSplitMax(graphicWidth);
+            if (ChatRoomMapViewSplitPosition !== graphicWidth) {
+                try {
+                    ChatRoomMapViewSetSplitPosition(graphicWidth);
+                } catch (e) {
+                    console.warn("[QoC] Error running ChatRoomMapViewSetSplitPosition", e);
+                }
+            }
+        }
+    } else {
+        // Pre-R134 clients
+        if (typeof ChatRoomDivRect !== "undefined" && Array.isArray(ChatRoomDivRect)) {
+            ChatRoomDivRect[0] = graphicWidth + 5;
+            ChatRoomDivRect[1] = 2;
+            ChatRoomDivRect[2] = CANVAS_WIDTH - graphicWidth - 12;
+            ChatRoomDivRect[3] = 998;
+        }
+        if (isInChatRoom() && typeof ChatRoomResize === "function") {
             try {
                 ChatRoomResize(false);
             } catch (e) {
@@ -47,7 +133,13 @@ export function applyChatDimensions(): void {
         }
     }
 
+    updateActiveClass();
     updateDividerPosition();
+    watchTopMenu();
+}
+
+function setDividerHidden(): void {
+    if (dividerElement && dividerElement.style.display !== "none") dividerElement.style.display = "none";
 }
 
 /**
@@ -56,19 +148,21 @@ export function applyChatDimensions(): void {
 export function updateDividerPosition(): void {
     if (!dividerElement) return;
 
+    const wrapper = document.getElementById("chat-room-wrapper");
     if (
-        typeof CurrentScreen === "undefined" ||
-        CurrentScreen !== "ChatRoom" ||
+        !isCharacterViewActive() ||
         !modStorage.chatResizer.enabled ||
-        !modStorage.chatResizer.showDivider
+        !modStorage.chatResizer.showDivider ||
+        (typeof CurrentCharacter !== "undefined" && CurrentCharacter !== null) ||
+        (wrapper !== null && wrapper.hidden)
     ) {
-        dividerElement.style.display = "none";
+        setDividerHidden();
         return;
     }
 
     const canvas = typeof MainCanvas !== "undefined" ? MainCanvas.canvas : document.getElementById("MainCanvas");
     if (!canvas) {
-        dividerElement.style.display = "none";
+        setDividerHidden();
         return;
     }
 
@@ -77,10 +171,14 @@ export function updateDividerPosition(): void {
     const scaleX = rect.width / CANVAS_WIDTH;
     const dividerX = rect.left + graphicWidth * scaleX;
 
-    dividerElement.style.display = "flex";
-    dividerElement.style.left = `${dividerX - 4}px`;
-    dividerElement.style.top = `${rect.top}px`;
-    dividerElement.style.height = `${rect.height}px`;
+    const left = `${dividerX - 5}px`;
+    const top = `${rect.top}px`;
+    const height = `${rect.height}px`;
+    const style = dividerElement.style;
+    if (style.display !== "flex") style.display = "flex";
+    if (style.left !== left) style.left = left;
+    if (style.top !== top) style.top = top;
+    if (style.height !== height) style.height = height;
 }
 
 /**
@@ -134,6 +232,7 @@ function createDividerElement(): void {
     });
 
     dividerElement.addEventListener("pointerdown", (e: PointerEvent) => {
+        if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
         isDragging = true;
@@ -146,11 +245,9 @@ function createDividerElement(): void {
         if (!isDragging) return;
         const canvas = typeof MainCanvas !== "undefined" ? MainCanvas.canvas : document.getElementById("MainCanvas");
         if (!canvas) return;
-
         const rect = canvas.getBoundingClientRect();
         const canvasX = ((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-        const pct = (canvasX / CANVAS_WIDTH) * 100;
-        setSplitPercent(pct);
+        setSplitPercent((canvasX / CANVAS_WIDTH) * 100, false);
     });
 
     const endDrag = (e: PointerEvent) => {
@@ -176,26 +273,60 @@ function createDividerElement(): void {
     document.body.appendChild(dividerElement);
 }
 
+let observedTopMenu: Element | null = null;
+let lastTopMenuHeight = -1;
+const topMenuObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver((entries) => {
+        const height = Math.round(entries[entries.length - 1].contentRect.height);
+        if (height === lastTopMenuHeight) return;
+        lastTopMenuHeight = height;
+        // BC sizes the chat log from its siblings' heights, so re-measure when the menu gains or loses a row
+        const chatInput = document.getElementById("InputChat");
+        if (chatInput && typeof ChatRoomInputResize === "function") {
+            try {
+                ChatRoomInputResize(chatInput as HTMLTextAreaElement);
+            } catch (_) {}
+        }
+    })
+    : null;
+
+/** Watches the chat room's top menu, which BC may recreate when a room loads */
+function watchTopMenu(): void {
+    const menu = document.getElementById("chat-room-top-menu");
+    if (!topMenuObserver || !menu || menu === observedTopMenu) return;
+    if (observedTopMenu) topMenuObserver.unobserve(observedTopMenu);
+    observedTopMenu = menu;
+    lastTopMenuHeight = -1;
+    topMenuObserver.observe(menu);
+}
+
 /**
  * Initializes the Chat Resizer module, hooks, and responsive CSS styling.
  */
 export function initChatResizer(): void {
+    const native = hasNativeSplit();
+
     const styleEl = document.createElement("style");
     styleEl.id = "qoc-resizer-styles";
+    // When the chat is narrow, let the top menu wrap onto a second row. BC makes the menu a fixed 2em,
+    // so its height is freed (each button keeps BC's 2em) and BC re-measures the chat log when it changes,
+    // instead of the extra row overflowing into a scrollbar.
     styleEl.innerHTML = `
-        #chat-room-top-menu {
-            flex-wrap: wrap !important;
-            overflow-x: hidden !important;
+        body.${ACTIVE_CLASS} #chat-room-top-menu {
+            flex-wrap: wrap;
+            height: auto;
+            min-height: 2em;
+            row-gap: var(--gap-size);
         }
-        .chat-room-top-menu-btn {
-            min-width: 2.2em !important;
-            padding: 2px 4px !important;
+        body.${ACTIVE_CLASS} .chat-room-top-menu-btn {
+            height: 2em;
+            min-width: 2.2em;
         }
-        #chat-room-buttons {
+        body.${ACTIVE_CLASS} #chat-room-buttons {
             gap: 2px !important;
             padding: 2px !important;
         }
-        #InputChat {
+        body.${ACTIVE_CLASS} #InputChat {
             font-size: 0.95em;
         }
     `;
@@ -203,11 +334,16 @@ export function initChatResizer(): void {
 
     createDividerElement();
 
-    // Hook ChatRoomResize to enforce our rect dimensions
+    // Make BC reapply our split whenever it resizes the chat room
     hookFunction("ChatRoomResize", HookPriority.ADD_BEHAVIOR, (args, next) => {
         if (modStorage.chatResizer.enabled) {
             const w = getGraphicWidth();
-            if (typeof ChatRoomDivRect !== "undefined" && Array.isArray(ChatRoomDivRect)) {
+            if (native) {
+                if (isCharacterViewActive()) {
+                    ensureNativeSplitMax(w);
+                    ChatRoomMapViewSplitPosition = w;
+                }
+            } else if (typeof ChatRoomDivRect !== "undefined" && Array.isArray(ChatRoomDivRect)) {
                 ChatRoomDivRect[0] = w + 5;
                 ChatRoomDivRect[1] = 2;
                 ChatRoomDivRect[2] = CANVAS_WIDTH - w - 12;
@@ -215,72 +351,62 @@ export function initChatResizer(): void {
             }
         }
         const result = next(args);
+        updateActiveClass();
         updateDividerPosition();
         return result;
     });
 
-    // Hook ChatRoomClick to allow avatar clicking across the entire graphic width
-    hookFunction("ChatRoomClick", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
-        const event = args[0];
-
-        if (
-            Player.ArousalSettings != null &&
-            Player.ArousalSettings.OrgasmTimer != null &&
-            typeof Player.ArousalSettings.OrgasmTimer === "number" &&
-            !isNaN(Player.ArousalSettings.OrgasmTimer) &&
-            Player.ArousalSettings.OrgasmTimer > 0
-        ) {
-            return next(args);
+    if (native) {
+        // Leaving the map view resets BC's split to 1000, so reapply ours when switching views
+        if (typeof ChatRoomActivateView === "function") {
+            hookFunction("ChatRoomActivateView", HookPriority.ADD_BEHAVIOR, (args, next) => {
+                const result = next(args);
+                applyChatDimensions();
+                return result;
+            });
         }
-
-        const graphicWidth = getGraphicWidth();
-        if (MouseIn(0, 0, graphicWidth, CANVAS_HEIGHT)) {
-            if (typeof ChatRoomActiveView !== "undefined" && ChatRoomActiveView && ChatRoomActiveView.Click) {
-                return ChatRoomActiveView.Click(event);
+    } else {
+        // Pre-R134: BC only forwarded clicks in the left 1000 px to the view
+        hookFunction("ChatRoomClick", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
+            const event = args[0];
+            if (!modStorage.chatResizer.enabled) return next(args);
+            if (
+                Player.ArousalSettings != null &&
+                Player.ArousalSettings.OrgasmTimer != null &&
+                typeof Player.ArousalSettings.OrgasmTimer === "number" &&
+                !isNaN(Player.ArousalSettings.OrgasmTimer) &&
+                Player.ArousalSettings.OrgasmTimer > 0
+            ) {
+                return next(args);
             }
-        }
-    });
+
+            const graphicWidth = getGraphicWidth();
+            if (MouseIn(0, 0, graphicWidth, CANVAS_HEIGHT)) {
+                if (typeof ChatRoomActiveView !== "undefined" && ChatRoomActiveView && ChatRoomActiveView.Click) {
+                    return ChatRoomActiveView.Click(event);
+                }
+            }
+        });
+    }
 
     /**
-     * SINGLE-LINE CHARACTER LAYOUT:
-     * Keeps all characters on a single, continuous ground line side-by-side.
-     * Prevents any multi-row stacking or out-of-bounds zoom.
+     * BEST-FIT CHARACTER LAYOUT:
+     * Lays characters out across the wider graphic view in 1 to 4 rows, choosing the row count that
+     * draws them largest. A busy room gets BC's familiar rows of five; a quiet one gets a single, larger row.
+     * BC's own layout is fixed to the left 1000 px (ChatRoomCharacterViewWidth).
      */
-    hookFunction("ChatRoomCharacterViewLoopCharacters", HookPriority.OVERRIDE_BEHAVIOR, (args) => {
-        const callback = args[0] as (charIdx: number, charX: number, charY: number, space: number, zoom: number) => boolean | void;
+    hookFunction("ChatRoomCharacterViewLoopCharacters", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
+        if (!modStorage.chatResizer.enabled) return next(args);
 
+        const callback = args[0] as (charIdx: number, charX: number, charY: number, space: number, zoom: number) => boolean | void;
         const charCount = typeof ChatRoomCharacterDrawlist !== "undefined" ? ChatRoomCharacterDrawlist.length : 0;
         if (charCount === 0) return;
 
         const viewWidth = getGraphicWidth();
         const viewHeight = typeof ChatRoomCharacterViewHeight !== "undefined" ? ChatRoomCharacterViewHeight : 1000;
+        const target = chooseCharacterLayout(charCount, viewWidth);
 
-        let targetZoom: number;
-        let Space: number;
-        let startX: number;
-
-        if (charCount === 1) {
-            targetZoom = 1.0;
-            Space = viewWidth / 2;
-            startX = (viewWidth - 500 * targetZoom) / 2;
-        } else {
-            // Space per character evenly distributed across viewWidth
-            Space = viewWidth / charCount;
-
-            // Target zoom: keeps characters proportional to available space without overlapping excessively
-            targetZoom = Math.min(1.0, Math.max(0.35, Space / 380));
-
-            const totalVisualWidth = (charCount - 1) * Space + 500 * targetZoom;
-
-            if (totalVisualWidth > viewWidth) {
-                Space = (viewWidth - 500 * targetZoom) / (charCount - 1);
-                startX = 0;
-            } else {
-                startX = (viewWidth - totalVisualWidth) / 2;
-            }
-        }
-
-        // Smooth zoom interpolation
+        // Smooth zoom interpolation, as BC does it
         let weight = typeof ChatRoomCharacterViewSlideWeight !== "undefined" ? ChatRoomCharacterViewSlideWeight : 9;
         const frametimeAdjustment = typeof TimerRunInterval !== "undefined" ? TimerRunInterval / (1000 / 30) : 1;
 
@@ -289,9 +415,9 @@ export function initChatResizer(): void {
             weight = 0;
         }
 
-        const zoomFrameStep = (current: number) => (current * weight + targetZoom) / (weight + 1);
+        const zoomFrameStep = (current: number) => (current * weight + target.zoom) / (weight + 1);
 
-        let zoom = typeof ChatRoomCharacterViewZoom !== "undefined" ? ChatRoomCharacterViewZoom : targetZoom;
+        let zoom = typeof ChatRoomCharacterViewZoom !== "undefined" ? ChatRoomCharacterViewZoom : target.zoom;
         for (let i = 0; i < frametimeAdjustment; i++) {
             const nextZoom = zoomFrameStep(zoom);
             if (weight === 0) {
@@ -308,24 +434,33 @@ export function initChatResizer(): void {
 
         ChatRoomCharacterViewZoom = zoom;
 
-        // Position feet naturally near the floor, vertically centering the avatar safely
-        const Y = Math.max(0, (viewHeight * (1 - zoom)) / 2);
+        // Rows are stacked and centred vertically; a character is 500 x 1000 before zoom
+        const rowHeight = viewHeight * zoom;
+        const top = Math.max(0, (viewHeight - target.rows * rowHeight) / 2);
+        const slotOffset = (target.space - 500 * zoom) / 2;
+        lastLayout = { rows: target.rows, perRow: target.perRow, top, rowHeight, viewWidth };
 
         for (let C = 0; C < charCount; C++) {
-            const CharX = startX + C * Space;
-            const CharY = Y;
+            const row = Math.floor(C / target.perRow);
+            const col = C % target.perRow;
+            // Centre a last row that has fewer characters than the others
+            const inRow = Math.min(target.perRow, charCount - row * target.perRow);
+            const rowStart = (viewWidth - inRow * target.space) / 2;
+            const CharX = rowStart + slotOffset + col * target.space;
+            const CharY = top + row * rowHeight;
 
-            if (callback(C, CharX, CharY, Space, zoom)) break;
+            if (callback(C, CharX, CharY, target.space, zoom)) break;
         }
     });
 
     /**
-     * SINGLE FULL-HEIGHT ROOM BACKGROUND:
-     * Draws the room background once across the entire expanded canvas width.
+     * ROOM BACKGROUND:
+     * One full-height background for a single row; for several rows, one strip per row as BC draws it.
      */
-    hookFunction("ChatRoomCharacterViewDraw", HookPriority.OVERRIDE_BEHAVIOR, () => {
+    hookFunction("ChatRoomCharacterViewDraw", HookPriority.OVERRIDE_BEHAVIOR, (args, next) => {
+        if (!modStorage.chatResizer.enabled) return next(args);
+
         const backgroundURL = DrawGetBackgroundURL(false);
-        const viewWidth = getGraphicWidth();
         const viewHeight = typeof ChatRoomCharacterViewHeight !== "undefined" ? ChatRoomCharacterViewHeight : 1000;
         const opts = {
             inverted: Player.GraphicsSettings?.InvertRoom && Player.IsInverted(),
@@ -335,31 +470,53 @@ export function initChatResizer(): void {
             sizeMode: ChatRoomData?.Custom?.SizeMode as any,
         };
 
-        // Draw the background once across the whole graphic area
-        if (backgroundURL) {
-            const bgRect = RectMakeRect(0, 0, viewWidth, viewHeight);
-            DrawRoomBackground(backgroundURL, bgRect, opts);
-        }
-
-        // Draw all characters along the single line
         ChatRoomCharacterViewLoopCharacters((charIdx, charX, charY, _space, roomZoom) => {
+            // The layout for this frame is known once the loop has started
+            if (backgroundURL && lastLayout && charIdx % lastLayout.perRow === 0) {
+                const bgRect = lastLayout.rows === 1
+                    ? RectMakeRect(0, 0, lastLayout.viewWidth, viewHeight)
+                    : RectMakeRect(0, lastLayout.top + (charIdx / lastLayout.perRow) * lastLayout.rowHeight, lastLayout.viewWidth, lastLayout.rowHeight);
+                DrawRoomBackground(backgroundURL, bgRect, opts);
+            }
+
             if (ChatRoomCharacterDrawlist && ChatRoomCharacterDrawlist[charIdx]) {
                 DrawCharacter(ChatRoomCharacterDrawlist[charIdx], charX, charY, roomZoom);
                 DrawStatus(ChatRoomCharacterDrawlist[charIdx], charX, charY, roomZoom);
                 if (ChatRoomCharacterDrawlist[charIdx].MemberNumber != null) {
-                    ChatRoomCharacterViewDrawOverlay(ChatRoomCharacterDrawlist[charIdx], charX, charY, roomZoom);
+                    ChatRoomCharacterViewDrawOverlay(ChatRoomCharacterDrawlist[charIdx] as OnlineCharacter, charX, charY, roomZoom);
                 }
             }
         });
     });
 
+    // ChatRoomLoad is async in R134: apply once the room's elements exist
     hookFunction("ChatRoomLoad", HookPriority.ADD_BEHAVIOR, (args, next) => {
+        const result = next(args) as unknown;
+        if (result && typeof (result as Promise<unknown>).then === "function") {
+            (result as Promise<unknown>).then(() => applyChatDimensions()).catch(() => {});
+        } else {
+            applyChatDimensions();
+        }
+        return result as any;
+    });
+
+    // Keep the divider in place, and hidden over dialogs, other views and other screens
+    hookFunction("ChatRoomRun", HookPriority.OBSERVE, (args, next) => {
         const result = next(args);
-        applyChatDimensions();
+        updateDividerPosition();
         return result;
     });
 
     window.addEventListener("resize", () => {
         updateDividerPosition();
     });
+
+    setInterval(() => {
+        if (!isInChatRoom()) {
+            setDividerHidden();
+            document.body?.classList.remove(ACTIVE_CLASS);
+        }
+    }, 500);
+
+    applyChatDimensions();
 }

@@ -201,8 +201,13 @@ export class ChatResizerSubscreen extends BaseSubscreen {
         slider.addEventListener("input", () => {
             const val = Number(slider.value);
             label.textContent = `${val}% Graphic / ${100 - val}% Chat`;
-            setSplitPercent(val);
+            setSplitPercent(val, false);
             this.highlightActivePreset(val);
+        });
+
+        // Save once the slider is released, not on every step
+        slider.addEventListener("change", () => {
+            setSplitPercent(Number(slider.value));
         });
 
         this.sliderInput = slider;
